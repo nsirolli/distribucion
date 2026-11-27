@@ -10,6 +10,7 @@ from materias.models import (Cargos, Carga, Dedicaciones, CargoDedicacion, Docen
                              Materia, AliasDeMateria, Turno, TipoMateria, TipoTurno, Dias,
                              Cuatrimestres, Horario, Pabellon)
 from materias.misc import Mapeos
+from materias.models import similitud_de_nombres
 from encuestas.models import PreferenciasDocente, OtrosDatos, CargasPedidas, GrupoCuatrimestral
 from dborrador.models import Asignacion
 from usuarios.models import Usuario
@@ -197,6 +198,34 @@ class TestModels(TestCase):
         h1 = Horario.objects.create(turno=self.turno, dia=Dias.Lu.name, comienzo=ocho, final=nueve, **aula_pab)
         h2 = Horario.objects.create(turno=self.turno, dia=Dias.Ju.name, comienzo=ocho, final=nueve, **aula_pab)
         self.assertLess(turno2.clave_para_ordenar(), self.turno.clave_para_ordenar())
+
+
+class TestNombresParecidos(TestCase):
+
+    def test_similitud_de_nombres(self):
+        parecidos = [
+            (('Juan', 'Pérez'), ('juan', 'perez')),
+            (('Juan', 'Perez'), ('Juan', 'Peres')),
+            (('Juan Carlos', 'Pérez'), ('Juan', 'Pérez')),
+            (('Pérez', 'Juan'), ('Juan', 'Pérez')),
+            (('J.', 'Pérez'), ('Juan', 'Pérez')),
+            (('María', 'López'), ('Mariana', 'López')),
+        ]
+        distintos = [
+            (('Juan', 'Pérez'), ('José', 'Pérez')),
+            (('Ana', 'García'), ('Ana', 'Gómez')),
+            (('Pablo', 'Groisman'), ('Pablo', 'Amster')),
+        ]
+        for (n1, a1), (n2, a2) in parecidos:
+            self.assertGreaterEqual(similitud_de_nombres(n1, a1, n2, a2), Docente.UMBRAL_PARECIDOS, (n1, a1, n2, a2))
+        for (n1, a1), (n2, a2) in distintos:
+            self.assertLess(similitud_de_nombres(n1, a1, n2, a2), Docente.UMBRAL_PARECIDOS, (n1, a1, n2, a2))
+
+    def test_parecidos_a(self):
+        juan = Docente.objects.create(na_nombre='Juan', na_apellido='Pérez', cargos=[])
+        Docente.objects.create(na_nombre='Ana', na_apellido='Gómez', cargos=[])
+        self.assertEqual(Docente.parecidos_a('juan', 'perez'), [juan])
+        self.assertEqual(Docente.parecidos_a('juan', 'perez', excluir=juan), [])
 
 
 class TestPaginas(TestCase):
@@ -772,6 +801,30 @@ class TestPaginas(TestCase):
         self.assertEqual(Carga.objects.filter(docente=n).count(), 1)
         carga = Carga.objects.get(docente=n)
         self.assertEqual(carga.turno, self.turno13)
+
+    def test_advierte_docentes_con_nombre_parecido(self):
+        self.client.login(username='autorizado', password='1234')
+        existente = Docente.objects.create(na_nombre='Juan Carlos', na_apellido='Pérez', cargos=[])
+        nuevo = Docente.objects.create(na_nombre='__ nuevo docente __', na_apellido='', cargos=[])
+        datos = {'na_nombre': 'juan', 'na_apellido': 'Perez', 'telefono': '', 'email': '',
+                 'cargo0': '', 'cargo1': '', 'cargo2': ''}
+        url = reverse('materias:administrar_un_docente', args=(nuevo.id,))
+        # al salvar, avisa y no guarda
+        response = self.client.post(url, {**datos, 'salvar': True})
+        self.assertContains(response, 'docentes_parecidos')
+        self.assertContains(response, reverse('materias:administrar_un_docente', args=(existente.id,)))
+        nuevo.refresh_from_db()
+        self.assertEqual(nuevo.na_nombre, '__ nuevo docente __')
+        # con "salvar igual", guarda
+        response = self.client.post(url, {**datos, 'salvar_igual': True})
+        self.assertEqual(response.status_code, 302)
+        nuevo.refresh_from_db()
+        self.assertEqual(nuevo.na_apellido, 'Perez')
+        # si no cambia el nombre, no vuelve a avisar
+        response = self.client.post(url, {**datos, 'email': 'juan@perez.com', 'salvar': True})
+        self.assertEqual(response.status_code, 302)
+        nuevo.refresh_from_db()
+        self.assertEqual(nuevo.email, 'juan@perez.com')
 
     def test_agregar_y_modificar_materias(self):
         # miramos que modificar materias tiene links a todas las materias

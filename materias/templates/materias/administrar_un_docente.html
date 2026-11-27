@@ -32,6 +32,24 @@
     <form action="{% url 'materias:administrar_un_docente' docente.id %}" method="post">
     {% csrf_token %}
 
+    {% if parecidos %}
+        <div class="alert alert-warning" id="docentes_parecidos">
+            <strong>Ojo: ya hay docentes con un nombre parecido. ¿No será alguno de estos?</strong>
+            <ul>
+            {% for parecido in parecidos %}
+                <li>
+                    <a href="{% url 'materias:administrar_un_docente' parecido.id %}">{{ parecido.apellido_nombre }}</a>
+                    {% if parecido.cargos %}({{ parecido.cargos_largos|join:", " }}){% else %}(sin cargo){% endif %}
+                    {% if parecido.email %}&mdash; {{ parecido.email }}{% endif %}
+                </li>
+            {% endfor %}
+            </ul>
+            Los cambios todavía no se guardaron.
+            Si es otra persona, se puede salvar igual:
+            <input id="actuar" type="submit" name="salvar_igual" value="salvar igual">
+        </div>
+    {% endif %}
+
     <div id="tabladoscolumnas">
         <table id="cargas_docentes">
             {% for field in form %}

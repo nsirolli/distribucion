@@ -1,5 +1,7 @@
 from collections import namedtuple
+from difflib import SequenceMatcher
 from functools import total_ordering
+import unicodedata
 
 from django.db import models
 from django.core.validators import int_list_validator, MaxValueValidator, RegexValidator
@@ -263,6 +265,49 @@ class Horario(models.Model):
             return f'{self.aula} (P.{pab.value[1]})'
         return ''
 
+def _normalizar_nombre(texto):
+    '''minúsculas, sin acentos, sin puntuación y con los espacios colapsados'''
+    sin_acentos = ''.join(c for c in unicodedata.normalize('NFKD', texto)
+                          if not unicodedata.combining(c))
+    solo_letras = ''.join(c if c.isalnum() else ' ' for c in sin_acentos.lower())
+    return ' '.join(solo_letras.split())
+
+
+def similitud_de_nombres(nombre1, apellido1, nombre2, apellido2):
+    '''Un número entre 0 y 1 que mide cuán parecidos son dos nombres completos.
+
+    Contempla acentos, mayúsculas, errores de tipeo, nombre y apellido intercambiados,
+    y que uno de los dos tenga un segundo nombre o apellido que el otro no tiene.
+    '''
+    completo1 = _normalizar_nombre(f'{nombre1} {apellido1}')
+    completo2 = _normalizar_nombre(f'{nombre2} {apellido2}')
+    if not completo1 or not completo2:
+        return 0.0
+    palabras1 = sorted(completo1.split())
+    palabras2 = sorted(completo2.split())
+    similitudes = [
+        SequenceMatcher(None, completo1, completo2).ratio(),
+        # por si nombre y apellido están en otro orden
+        SequenceMatcher(None, ' '.join(palabras1), ' '.join(palabras2)).ratio(),
+    ]
+    # si todas las palabras de uno aparecen (aproximadamente) en el otro,
+    # e.g. "Juan Pérez" y "Juan Carlos Pérez García"
+    cortas, largas = sorted((palabras1, palabras2), key=len)
+    if len(cortas) >= 2 and all(max(SequenceMatcher(None, c, l).ratio() for l in largas) >= 0.85
+                                for c in cortas):
+        similitudes.append(0.9)
+    # mismo apellido y mismas iniciales del nombre, e.g. "J. Pérez" y "Juan Pérez"
+    ap1, ap2 = _normalizar_nombre(apellido1), _normalizar_nombre(apellido2)
+    nom1, nom2 = _normalizar_nombre(nombre1), _normalizar_nombre(nombre2)
+    solo_iniciales = any(all(len(p) == 1 for p in nom.split()) for nom in (nom1, nom2) if nom)
+    if ap1 and ap1 == ap2 and nom1 and nom2 and solo_iniciales:
+        iniciales1 = ''.join(p[0] for p in nom1.split())
+        iniciales2 = ''.join(p[0] for p in nom2.split())
+        if iniciales1.startswith(iniciales2) or iniciales2.startswith(iniciales1):
+            similitudes.append(0.85)
+    return max(similitudes)
+
+
 telefono_validator = RegexValidator(
     regex=r'^(\+54\s?)?(11|2\d{2,3}|3\d{2,3})\s?[0-9]{3,4}[- ]?[0-9]{4}$',
     message='Ejemplos: +54 11 1234-5678, 11 1234-5678, 351 123-4567'
@@ -290,6 +335,19 @@ class Docente(models.Model):
     @property
     def apellido_nombre(self):
         return f'{self.na_apellido}, {self.na_nombre}'
+
+    UMBRAL_PARECIDOS = 0.8
+
+    @classmethod
+    def parecidos_a(cls, nombre, apellido, excluir=None):
+        '''Docentes con nombre parecido, ordenados del más parecido al menos parecido'''
+        candidatos = cls.objects.all()
+        if excluir is not None:
+            candidatos = candidatos.exclude(pk=excluir.pk)
+        con_similitud = [(similitud_de_nombres(nombre, apellido, d.na_nombre, d.na_apellido), d)
+                         for d in candidatos]
+        return [d for sim, d in sorted(con_similitud, key=lambda sd: -sd[0])
+                if sim >= cls.UMBRAL_PARECIDOS]
 
     @classmethod
     def todos_los(cls, cargo):

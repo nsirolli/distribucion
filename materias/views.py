@@ -917,12 +917,21 @@ def administrar_un_docente(request, docente_id):
     cuatrimestre = request.session.get('cuatrimestre', None)
     cargas = docente.carga_set.filter(anno=anno, cuatrimestre=cuatrimestre)
     form = None
+    parecidos = []
     if request.method == 'POST':
-        if 'salvar' in request.POST:
+        if 'salvar' in request.POST or 'salvar_igual' in request.POST:
             form = DocenteForm(request.POST, instance=docente)
             if form.is_valid():
-                form.save()
-                return HttpResponseRedirect(f"{reverse('materias:administrar_docentes')}#tipo_{cargo}")
+                cambio_el_nombre = {'na_nombre', 'na_apellido'} & set(form.changed_data)
+                if cambio_el_nombre and 'salvar_igual' not in request.POST:
+                    parecidos = Docente.parecidos_a(form.cleaned_data['na_nombre'],
+                                                    form.cleaned_data['na_apellido'],
+                                                    excluir=docente)
+                if not parecidos:
+                    form.save()
+                    return HttpResponseRedirect(f"{reverse('materias:administrar_docentes')}#tipo_{cargo}")
+                logger.info('hay docentes con nombre parecido a %s %s: %s',
+                            form.cleaned_data['na_nombre'], form.cleaned_data['na_apellido'], parecidos)
             else:
                 logger.error(form.errors)
         elif 'borrar' in request.POST:
@@ -952,6 +961,7 @@ def administrar_un_docente(request, docente_id):
         'docente': docente,
         'cargo': cargo,
         'cargas': cargas,
+        'parecidos': parecidos,
     }
     context['form'] = form
     return render(request, 'materias/administrar_un_docente.html', context)
