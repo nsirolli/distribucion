@@ -10,7 +10,7 @@ from django.db.models import Count, Q
 from django.conf import settings
 from django.views.decorators.csrf import csrf_protect
 
-from materias.models import Turno, Docente, Cuatrimestres, TipoDocentes, AnnoCuatrimestre, Carga
+from materias.models import Turno, Docente, Cuatrimestres, TipoDocentes, AnnoCuatrimestre, Carga, Cargos
 from materias.misc import Mapeos
 from encuestas.models import PreferenciasDocente, OtrosDatos, CargasPedidas, EncuestasHabilitadas, CodigoVerificacion
 from encuestas.forms import HabilitacionDeEncuestaForm
@@ -503,12 +503,9 @@ def obtener_cargas_para_encuesta(docente, anno, cuatrimestres):
             docente=docente,
             anno=anno,
             cuatrimestre=cuatrimestre
-        )
-        
-        cc = 0
-        for c in cargas_cuat:
-            cc += 1
-        cargas[cuatrimestre] = cc
+        ).exclude(cargo=Cargos.Bec.name)
+
+        cargas[cuatrimestre] = cargas_cuat.count()
             
     return cargas
 
