@@ -582,3 +582,56 @@ class TestPaginas(TestCase):
         response = self.client.get(reverse('encuestas:borrar_habilitacion', args=(habilitacion.id,)), follow=True)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(EncuestasHabilitadas.objects.count(), 0)
+
+
+class TestEncuestaCargasCeroYErrores(TestCase):
+
+    def setUp(self):
+        self.anno = 2100
+        self.c = Cuatrimestres.P.name
+        self.docente = Docente.objects.create(na_nombre='juan', na_apellido='Z', email='mail@nada.org',
+                                              telefono='11 1234-5678', cargos=[CargoDedicacion.JTPSmx.name])
+        materia = Materia.objects.create(nombre='epistemologia', obligatoriedad=TipoMateria.B.name)
+        self.turno = Turno.objects.create(materia=materia, anno=self.anno, cuatrimestre=self.c,
+                                          numero=1, tipo=TipoTurno.P.name,
+                                          necesidad_prof=0, necesidad_jtp=1, necesidad_ay1=0, necesidad_ay2=0)
+        now = timezone.now()
+        EncuestasHabilitadas.objects.create(anno=self.anno, cuatrimestres=self.c, tipo_docente=TipoDocentes.J.name,
+                                            desde=now - datetime.timedelta(minutes=1),
+                                            hasta=now + datetime.timedelta(minutes=1))
+        session = self.client.session
+        session['docente_id'] = self.docente.id
+        session.save()
+        self.url = reverse('encuestas:encuesta', args=(self.anno, self.c, TipoDocentes.J.name))
+
+    def _datos(self, cargas, opciones):
+        datos = {'docente': self.docente.id, 'telefono': '11 1234-5678', 'comentario': 'un comentario',
+                 f'cargas{self.c}': cargas}
+        for i in range(1, 7):
+            datos[f'opcion{self.c}{i}'] = opciones.get(i, -1)
+            datos[f'peso{self.c}{i}'] = 1
+        return datos
+
+    def test_con_cero_cargas_guarda_las_preferencias(self):
+        # solo completa la opción 3, sin completar las anteriores
+        response = self.client.post(self.url, self._datos(0, {3: self.turno.id}))
+        self.assertNotContains(response, 'errorModal.show()')
+        prefs = PreferenciasDocente.objects.filter(docente=self.docente)
+        self.assertEqual([p.turno for p in prefs], [self.turno])
+        self.assertEqual(CargasPedidas.objects.get(docente=self.docente).cargas, 0)
+
+    def test_con_cero_cargas_y_sin_preferencias(self):
+        self.client.post(self.url, self._datos(0, {}))
+        self.assertEqual(PreferenciasDocente.objects.filter(docente=self.docente).count(), 0)
+        self.assertEqual(CargasPedidas.objects.get(docente=self.docente).cargas, 0)
+
+    def test_error_de_validacion_no_borra_lo_completado(self):
+        # con 1 carga, completar solo la opción 3 no alcanza
+        response = self.client.post(self.url, self._datos(1, {3: self.turno.id}))
+        self.assertContains(response, 'errorModal.show()')
+        self.assertEqual(PreferenciasDocente.objects.filter(docente=self.docente).count(), 0)
+        contenido = response.content.decode()
+        self.assertRegex(contenido, rf'(?s)<select name="opcion{self.c}3"[^>]*>(?:(?!</select>).)*'
+                                    rf'<option value="{self.turno.id}"\s*selected')
+        self.assertIn('un comentario</textarea>', contenido)
+        self.assertRegex(contenido, rf'name="cargas{self.c}"[^>]*\s+value="1"')

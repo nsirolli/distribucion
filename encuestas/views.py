@@ -336,7 +336,7 @@ def checkear_y_salvar(datos, anno, cuatrimestres, tipo_docente, docente):
 
     opcc = EncuestasHabilitadas.objects.get(anno=anno,cuatrimestres=cuatrimestres,tipo_docente=tipo_docente).opciones()
 
-    tdict = {} # para guardar la cantidad opciones ofrecidas
+    tdict = {} # para guardar la cantidad de opciones ofrecidas
 
     # chequeos
     for c in cuatrimestres:
@@ -357,8 +357,7 @@ def checkear_y_salvar(datos, anno, cuatrimestres, tipo_docente, docente):
 
         cargas = int(datos[f'cargas{c}'])
 
-        if cargas ==  0 and sum(cuenta.values()) > 0:
-            raise ValidationError(f'Si la cantidad de cargas para el cuatrimestre {_nombre_cuat_error(c)} es 0, los turnos preferidos para ese cuatrimestre deben quedar vacíos')
+        # si las cargas son 0, las opciones son optativas: se guardan las que haya completado
 
         if cargas > 0 and sum(cuenta_dif.values()) < tdif:
             raise ValidationError(f'Ninguna de las primeras {tdif} opciones para el cuatrimestre {_nombre_cuat_error(c)} puede quedar vacía')
@@ -366,7 +365,7 @@ def checkear_y_salvar(datos, anno, cuatrimestres, tipo_docente, docente):
         if cargas > 0 and sum(cuenta.values()) < tmin:
             raise ValidationError(f'La cantidad mínima de turnos para el cuatrimestre {_nombre_cuat_error(c)} es {tmin}')
 
-        tdict[c] = sum(cuenta.values())
+        tdict[c] = tmax
 
     email = docente.email
     # email = datos['email']
@@ -397,7 +396,7 @@ def checkear_y_salvar(datos, anno, cuatrimestres, tipo_docente, docente):
 
         opciones_cuat = []
         for opcion in range(1, tmax + 1):
-            opcion_id = int(datos[f'opcion{cuatrimestre}{opcion}'])
+            opcion_id = int(datos.get(f'opcion{cuatrimestre}{opcion}', '-1'))
             if opcion_id >= 0:
                 turno = Turno.objects.get(pk=opcion_id)
                 peso = float(datos[f'peso{cuatrimestre}{opcion}'])
@@ -444,29 +443,30 @@ def _generar_contexto(anno, cuatrimestre, tipo_docente, cuatrimestres):
     return OpcionesPorCuatrimestre(opciones, turnos)
 
 
+def _entero(texto, por_defecto):
+    try:
+        return int(texto)
+    except (TypeError, ValueError):
+        return por_defecto
+
+
 def _modificar_contexto_con_datos_request(context, datos):
+    '''Vuelca en el contexto lo que el docente completó, para no perderlo si hay un error'''
     nuevas_opciones_turnos = {}
     for cuatrimestre, opciones_turnos_cuat in context['opciones_por_cuatrimestre'].items():
         opciones_cuatrimestre = []
-        for opcion, dificil, _, _ in opciones_turnos_cuat.opciones:
-            elegido = int(datos[f'opcion{cuatrimestre.name}{opcion}'])
-            peso = datos[f'peso{cuatrimestre.name}{opcion}']
+        for opcion, dificil, elegido, peso in opciones_turnos_cuat.opciones:
+            elegido = _entero(datos.get(f'opcion{cuatrimestre.name}{opcion}'), elegido)
+            peso = datos.get(f'peso{cuatrimestre.name}{opcion}', peso)
             opciones_cuatrimestre.append(OpcionesParaEncuesta(opcion, dificil, elegido, peso))
         nuevas_opciones_turnos[cuatrimestre] = OpcionesPorCuatrimestre(opciones_cuatrimestre,
                                                                        opciones_turnos_cuat.turnos)
     context['opciones_por_cuatrimestre'] = nuevas_opciones_turnos
 
     cargas_cuatrimestre = [f'cargas{c.name}' for c in context['opciones_por_cuatrimestre']]
-    for campo in ['email', 'telefono', 'comentario', *cargas_cuatrimestre]:
-        context[campo] = datos[campo]
-
-    context['docente_selected'] = int(datos['docente'])
-
-
-def _encuesta_con_mensaje_de_error(request, context, mensaje):
-        messages.error(request, mensaje)
-        _modificar_contexto_con_datos_request(context, request.POST)
-        return render(request, 'encuestas/encuesta.html', context)
+    for campo in ['telefono', 'comentario', *cargas_cuatrimestre]:
+        if campo in datos:
+            context[campo] = datos[campo]
 
 
 def mandar_mail(opciones, otros_datos, cargas_pedidas, anno, cuatrimestres, tipo_docente):
@@ -615,9 +615,8 @@ def encuesta(request, anno, cuatrimestres, tipo_docente, docente_autenticado=Non
 
             error_message = e.messages[0] if e.messages else str(e)
             context['validation_error'] = error_message
+            _modificar_contexto_con_datos_request(context, request.POST)
             return render(request, 'encuestas/encuesta.html', context)
-            # return _encuesta_con_mensaje_de_error(request, context, e.message)
-            # TODO borrar
 
 
 @login_required
